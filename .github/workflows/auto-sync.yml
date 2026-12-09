@@ -53,7 +53,8 @@ jobs:
             .github/workflows/pr-build-check.yml \
             .github/workflows/weblate-build-check.yml \
             .github/workflows/weblate-merge.yml \
-            .github/workflows/deploy-google-play.yml
+            .github/workflows/deploy-google-play.yml \
+            .github/workflows/build-debug-apk.yml
           do
             rm -f "$f"
           done
