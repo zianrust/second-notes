@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.ColorFilter
@@ -97,6 +98,7 @@ fun NotesListWidgetContent(
     fontSizeScale: Float = 1.0f,
     showTypeIcon: Boolean = true,
     hideChecked: Boolean = false, // Issue #118
+    newDesign: Boolean = false, // UI-Beta: gedämpfte Kartenfarben (U1)
     /**
      * Zeilenbudget für die ganze Liste, Ordner **und** Notizen zusammen (Issue #154). Eine Zeile
      * kostet rund 9 KB in der RemoteViews-Transaktion; wie viele davon hineinpassen, entscheidet
@@ -158,7 +160,8 @@ fun NotesListWidgetContent(
                             fontSizeScale = fontSizeScale,
                             hidePreview = hidePreview,
                             showTypeIcon = showTypeIcon,
-                            hideChecked = hideChecked
+                            hideChecked = hideChecked,
+                            newDesign = newDesign
                         )
                     }
 
@@ -170,7 +173,8 @@ fun NotesListWidgetContent(
                             folder = visibleFolders[i],
                             noteCount = folderNoteCounts[visibleFolders[i].name] ?: 0,
                             bgOpacity = cardBgOpacity,
-                            fontSizeScale = fontSizeScale
+                            fontSizeScale = fontSizeScale,
+                            newDesign = newDesign
                         )
                     }
 
@@ -184,7 +188,8 @@ fun NotesListWidgetContent(
                             fontSizeScale = fontSizeScale,
                             hidePreview = hidePreview,
                             showTypeIcon = showTypeIcon,
-                            hideChecked = hideChecked
+                            hideChecked = hideChecked,
+                            newDesign = newDesign
                         )
                     }
 
@@ -201,6 +206,10 @@ fun NotesListWidgetContent(
             ) {}
         }
 
+        // Issue #167: Glance vergibt in Listeneinträgen dieselben View-IDs wie hier. Bis Android 14
+        // hängen die Einträge ohne eigenen ID-Namensraum in der ListView, und beim Reapply eines
+        // Updates trifft die Suche nach dieser Box zuerst die Kartenfläche des obersten Eintrags.
+        // Deren padding(0.dp) in NoteCard/FolderCard setzt den Wert beim Neubinden zurück.
         Box(
             modifier = GlanceModifier
                 .fillMaxSize()
@@ -226,6 +235,20 @@ private fun SectionHeader(title: String, fontSizeScale: Float = 1.0f) {
     )
 }
 
+/** Kartenfläche wie in der App, gemischt wird mit der neutralen Kartenfarbe des Widgets. */
+private fun GlanceModifier.cardBackground(hex: String?, opacity: Float, newDesign: Boolean): GlanceModifier {
+    fun resolve(isDark: Boolean, neutral: Color) = NoteColorPalette
+        .resolveCardContainer(hex, isDark, neutral, newDesign)
+        .takeOrElse { neutral }
+        .copy(alpha = opacity)
+    return background(
+        ColorProvider(
+            day = resolve(isDark = false, neutral = Color(CARD_FALLBACK_DAY_COLOR.toInt())),
+            night = resolve(isDark = true, neutral = Color(CARD_FALLBACK_NIGHT_COLOR.toInt()))
+        )
+    )
+}
+
 @Composable
 private fun NoteCard(
     note: Note,
@@ -233,28 +256,18 @@ private fun NoteCard(
     fontSizeScale: Float = 1.0f,
     hidePreview: Boolean = false,
     showTypeIcon: Boolean = true,
-    hideChecked: Boolean = false
+    hideChecked: Boolean = false,
+    newDesign: Boolean = false
 ) {
     val context = LocalContext.current
-    val slot = NoteColorPalette.fromHex(note.color)
-    val cardBg = if (slot != null) {
-        ColorProvider(
-            day = slot.containerColor.copy(alpha = bgOpacity),
-            night = slot.containerColorDark.copy(alpha = bgOpacity)
-        )
-    } else {
-        ColorProvider(
-            day = Color(CARD_FALLBACK_DAY_COLOR.toInt()).copy(alpha = bgOpacity),
-            night = Color(CARD_FALLBACK_NIGHT_COLOR.toInt()).copy(alpha = bgOpacity)
-        )
-    }
 
     Box(modifier = GlanceModifier.fillMaxWidth().padding(vertical = 3.dp)) {
         Box(
             modifier = GlanceModifier
                 .fillMaxWidth()
                 .cornerRadius(12.dp)
-                .background(cardBg)
+                .cardBackground(note.color, bgOpacity, newDesign)
+                .padding(0.dp) // Issue #167: immer setzen, siehe Kommentar an der FAB-Box
                 .clickable(
                     actionStartActivity(
                         ComponentName(context, ComposeNoteEditorActivity::class.java),
@@ -276,27 +289,22 @@ private fun NoteCard(
 }
 
 @Composable
-private fun FolderCard(folder: Folder, noteCount: Int, bgOpacity: Float, fontSizeScale: Float = 1.0f) {
+private fun FolderCard(
+    folder: Folder,
+    noteCount: Int,
+    bgOpacity: Float,
+    fontSizeScale: Float = 1.0f,
+    newDesign: Boolean = false
+) {
     val context = LocalContext.current
-    val slot = NoteColorPalette.fromHex(folder.color)
-    val folderBg = if (slot != null) {
-        ColorProvider(
-            day = slot.containerColor.copy(alpha = bgOpacity),
-            night = slot.containerColorDark.copy(alpha = bgOpacity)
-        )
-    } else {
-        ColorProvider(
-            day = Color(CARD_FALLBACK_DAY_COLOR.toInt()).copy(alpha = bgOpacity),
-            night = Color(CARD_FALLBACK_NIGHT_COLOR.toInt()).copy(alpha = bgOpacity)
-        )
-    }
 
     Box(modifier = GlanceModifier.fillMaxWidth().padding(vertical = 3.dp)) {
         Box(
             modifier = GlanceModifier
                 .fillMaxWidth()
                 .cornerRadius(12.dp)
-                .background(folderBg)
+                .cardBackground(folder.color, bgOpacity, newDesign)
+                .padding(0.dp) // Issue #167: immer setzen, siehe Kommentar an der FAB-Box
                 .clickable(
                     actionStartActivity(
                         ComponentName(context, ComposeMainActivity::class.java),
@@ -513,10 +521,12 @@ private fun CreateFab(expanded: Boolean) {
             horizontalAlignment = Alignment.Horizontal.End
         ) {
             // 🆕 v2.16.0 (Issue #119): Einstellungen, vorher das Zahnrad oben rechts.
+            // Issue #167: nur das Zahnrad, der Text steht als contentDescription bereit.
             FabSubAction(
                 iconRes = R.drawable.ic_settings,
                 label = context.getString(R.string.notes_list_widget_config_title),
-                onClick = actionRunCallback<OpenNotesListConfigAction>()
+                onClick = actionRunCallback<OpenNotesListConfigAction>(),
+                showLabel = false
             )
             Spacer(GlanceModifier.height(8.dp))
             FabSubAction(
@@ -569,30 +579,32 @@ private fun createNoteAction(noteType: NoteType): Action = actionRunCallback<Cre
 )
 
 @Composable
-private fun FabSubAction(iconRes: Int, label: String, onClick: Action) {
+private fun FabSubAction(iconRes: Int, label: String, onClick: Action, showLabel: Boolean = true) {
     Row(
         modifier = GlanceModifier
             .cornerRadius(24.dp)
             .background(GlanceTheme.colors.primaryContainer)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(horizontal = if (showLabel) 12.dp else 10.dp, vertical = 10.dp)
             .clickable(onClick),
         verticalAlignment = Alignment.Vertical.CenterVertically
     ) {
         Image(
             provider = ImageProvider(iconRes),
-            contentDescription = null,
+            contentDescription = if (showLabel) null else label,
             modifier = GlanceModifier.size(18.dp),
             colorFilter = ColorFilter.tint(GlanceTheme.colors.onPrimaryContainer)
         )
-        Spacer(GlanceModifier.width(8.dp))
-        Text(
-            text = label,
-            style = TextStyle(
-                color = GlanceTheme.colors.onPrimaryContainer,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium
+        if (showLabel) {
+            Spacer(GlanceModifier.width(8.dp))
+            Text(
+                text = label,
+                style = TextStyle(
+                    color = GlanceTheme.colors.onPrimaryContainer,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
             )
-        )
+        }
     }
 }
 
