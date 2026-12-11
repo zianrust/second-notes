@@ -1,18 +1,18 @@
 package dev.dettmer.simplenotes.noteimport.keep
 
 import android.net.Uri
+import dev.dettmer.simplenotes.R
 import dev.dettmer.simplenotes.models.Note
 import dev.dettmer.simplenotes.noteimport.keep.conflict.ConflictResolver
 import dev.dettmer.simplenotes.noteimport.keep.mapper.KeepToNoteMapper
 import dev.dettmer.simplenotes.noteimport.keep.model.KeepNote
 import dev.dettmer.simplenotes.noteimport.keep.model.KeepNoteState
 import dev.dettmer.simplenotes.noteimport.keep.parser.KeepEntryParser
-import dev.dettmer.simplenotes.noteimport.keep.persistence.LabelStore
-import dev.dettmer.simplenotes.noteimport.keep.zip.KeepPreScanResult
 import dev.dettmer.simplenotes.noteimport.keep.zip.KeepZipEntry
 import dev.dettmer.simplenotes.noteimport.keep.zip.KeepZipReader
 import dev.dettmer.simplenotes.storage.NotesStorage
 import dev.dettmer.simplenotes.utils.Logger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.collect
 
 /**
@@ -31,21 +31,19 @@ import kotlinx.coroutines.flow.collect
  * weil `.html`-Dateien klein sind (typisch <10 KB). Bei sehr großen Archiven
  * (>1000 Notizen) bleibt das im niedrigen MB-Bereich.
  */
-// Constructor has 7 parameters matching the 7 collaborators of this pipeline;
+// Constructor has 6 parameters matching the 6 collaborators of this pipeline;
 // no grouping object would reduce coupling — each dependency is independently testable.
 @Suppress("LongParameterList")
 internal class KeepImportUseCase(
     private val zipReader: KeepZipReader,
     private val entryParser: KeepEntryParser,
     private val mapper: KeepToNoteMapper,
-    private val conflictResolver: ConflictResolver,
     private val storage: NotesStorage,
-    private val labelStore: LabelStore,
+    private val newConflictResolver: () -> ConflictResolver = { ConflictResolver(storage) },
     private val nowMsProvider: () -> Long = { System.currentTimeMillis() }
 ) {
     /**
-     * Streamt den Import. `preScan` ist optional vor-berechnet (vom ViewModel
-     * für die Configuring-Dialog-Vorschau); fehlt er, wird intern berechnet.
+     * Streamt den Import.
      *
      * @return vollständige [KeepImportSummary]; throws nur bei Fatal-IOException.
      */
@@ -54,12 +52,8 @@ internal class KeepImportUseCase(
     suspend fun import(
         zipUri: Uri,
         options: KeepImportOptions,
-        preScan: KeepPreScanResult? = null,
         onProgress: suspend (KeepImportProgress) -> Unit = {}
     ): KeepImportSummary {
-        val scan = preScan ?: zipReader.preScan(zipUri)
-        val total = scan.matchingCount(options.includeArchived, options.includeTrashed)
-
         var imported = 0
         var skipped = 0
         var replaced = 0
@@ -68,6 +62,7 @@ internal class KeepImportUseCase(
         var sharedImported = 0
         var notesWithColor = 0
         var notesWithPin = 0
+        val importedLabels = HashSet<String>()
         val errors = mutableListOf<KeepImportError>()
         var processed = 0
 
@@ -84,7 +79,9 @@ internal class KeepImportUseCase(
             }
         }
 
-        // 2. Pass: Verarbeitung.
+        // 2. Pass: Verarbeitung. Gezählt werden alle Einträge, auch die per Filter übersprungenen.
+        val total = jsonEntries.size
+        val conflictResolver = newConflictResolver()
         for (jsonEntry in jsonEntries) {
             val keepNote: KeepNote? = try {
                 entryParser.parse(jsonEntry, htmlByBase[basename(jsonEntry.name)])
@@ -95,49 +92,48 @@ internal class KeepImportUseCase(
 
             if (keepNote == null) {
                 failed++
-                errors += KeepImportError(jsonEntry.name, "parse failed")
+                errors += KeepImportError(jsonEntry.name, R.string.keep_import_error_unreadable)
             } else if (!matchesFilter(keepNote, options)) {
                 skipped++
             } else {
                 try {
                     val note: Note = mapper.map(keepNote, importedAtMs = nowMsProvider())
-                    when (val r = conflictResolver.resolve(note, options.conflictStrategy)) {
+                    val resolution = conflictResolver.resolve(note, options.conflictStrategy)
+                    when (resolution) {
                         is ConflictResolver.Resolution.Create -> {
                             storage.saveNote(note)
+                            conflictResolver.noteSaved(note)
                             imported++
                         }
                         is ConflictResolver.Resolution.Replace -> {
-                            storage.saveNote(note.copy(id = r.existingId))
+                            val replacement = resolution.applyTo(note, nowMsProvider())
+                            storage.saveNote(replacement)
+                            conflictResolver.noteSaved(replacement)
                             replaced++
                         }
                         is ConflictResolver.Resolution.Skip -> {
                             skipped++
                         }
                     }
-                    if (keepNote.attachments.isNotEmpty()) droppedAttachmentsNotes++
-                    if (keepNote.isShared) sharedImported++
-                    if (note.color != null) notesWithColor++
-                    if (note.isPinned == true) notesWithPin++
-
-                    if (keepNote.labels.isNotEmpty()) {
-                        labelStore.appendBatch(note.id, keepNote.labels.map { it.name })
-                    }
+                    val written = resolution !is ConflictResolver.Resolution.Skip
+                    if (written && keepNote.attachments.isNotEmpty()) droppedAttachmentsNotes++
+                    if (written && keepNote.isShared) sharedImported++
+                    if (written && note.color != null) notesWithColor++
+                    // Nur aktive: der Hinweis verweist auf den Abschnitt „Angeheftet“ der Hauptliste
+                    if (written && note.isPinned == true && keepNote.state == KeepNoteState.ACTIVE) notesWithPin++
+                    if (written) importedLabels += note.labels.orEmpty()
+                } catch (e: CancellationException) {
+                    // Sonst zählt nach „Abbrechen“ jede restliche Notiz als Fehler
+                    throw e
                 } catch (e: Exception) {
                     Logger.w(TAG, "Keep entry '${jsonEntry.name}' failed: ${e.message}")
                     failed++
-                    errors += KeepImportError(jsonEntry.name, e.message ?: "unknown error")
+                    errors += KeepImportError(jsonEntry.name, R.string.keep_import_snackbar_error)
                 }
             }
 
             processed++
             emitProgress(onProgress, processed, total, jsonEntry.name)
-        }
-
-        val labelsImported = try {
-            labelStore.load().size()
-        } catch (e: Exception) {
-            Logger.w(TAG, "labelStore.load failed for summary: ${e.message}")
-            0
         }
 
         return KeepImportSummary(
@@ -147,7 +143,7 @@ internal class KeepImportUseCase(
             replaced = replaced,
             failed = failed,
             notesWithDroppedAttachments = droppedAttachmentsNotes,
-            labelsImported = labelsImported,
+            labelsImported = importedLabels.size,
             sharedNotesImported = sharedImported,
             notesWithColor = notesWithColor,
             notesWithPin = notesWithPin,
@@ -169,6 +165,8 @@ internal class KeepImportUseCase(
     ) {
         try {
             onProgress(KeepImportProgress(processed = processed, total = total, currentName = currentName))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Logger.w(TAG, "onProgress callback failed: ${e.message}")
         }

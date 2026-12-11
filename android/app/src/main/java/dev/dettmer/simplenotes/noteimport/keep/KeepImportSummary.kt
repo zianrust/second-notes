@@ -1,18 +1,20 @@
 package dev.dettmer.simplenotes.noteimport.keep
 
 /**
- * v2.5.0 — End-Zusammenfassung. Wird im Result-Dialog (§4.2 [5]) angezeigt.
+ * v2.5.0 — End-Zusammenfassung. Wird im Ergebnis-Schritt (§4.2 [5]) angezeigt.
  *
  * Counter-Definitionen:
  *  - [imported]: neu erstellte Notizen.
  *  - [replaced]: per REPLACE-Strategy überschriebene Notizen.
  *  - [skipped]: per SKIP-Strategy oder Filter übersprungen.
  *  - [failed]: Per-Entry-Fehler (Soft-Fail-Pfad, Analyseplan §3.5).
+ *
+ * Die folgenden zählen nur neue und ersetzte Notizen:
  *  - [notesWithDroppedAttachments]: Notizen, die mind. 1 Attachment hatten.
- *  - [labelsImported]: Anzahl distinkter Labels nach Import.
+ *  - [labelsImported]: Anzahl distinkter Labels.
  *  - [sharedNotesImported]: Notizen mit `sharees != []` (Kollaboratoren).
  *  - [notesWithColor]: Notizen mit nicht-DEFAULT Color.
- *  - [notesWithPin]: Notizen mit isPinned=true.
+ *  - [notesWithPin]: Aktive Notizen mit isPinned=true.
  */
 data class KeepImportSummary(
     val totalEntries: Int,
